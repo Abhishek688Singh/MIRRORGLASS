@@ -1,10 +1,10 @@
-Start testing: Dec 13 21:58 IST
+Start testing: Dec 13 22:19 IST
 ----------------------------------------------------------
 1/2 Testing: test_shm_cpp
 1/2 Test: test_shm_cpp
 Command: "/home/abhishek/Vcam/build/test_shm_cpp"
 Directory: /home/abhishek/Vcam/build
-"test_shm_cpp" start time: Dec 13 21:58 IST
+"test_shm_cpp" start time: Dec 13 22:19 IST
 Output:
 ----------------------------------------------------------
 test_shm_cpp PASSED
@@ -12,7 +12,7 @@ test_shm_cpp PASSED
 Test time =   0.00 sec
 ----------------------------------------------------------
 Test Passed.
-"test_shm_cpp" end time: Dec 13 21:58 IST
+"test_shm_cpp" end time: Dec 13 22:19 IST
 "test_shm_cpp" time elapsed: 00:00:00
 ----------------------------------------------------------
 
@@ -20,7 +20,7 @@ Test Passed.
 2/2 Test: test_compositor_cpp
 Command: "/home/abhishek/Vcam/build/test_compositor_cpp"
 Directory: /home/abhishek/Vcam/build
-"test_compositor_cpp" start time: Dec 13 21:58 IST
+"test_compositor_cpp" start time: Dec 13 22:19 IST
 Output:
 ----------------------------------------------------------
 test_compositor_cpp PASSED
@@ -28,8 +28,8 @@ test_compositor_cpp PASSED
 Test time =   0.00 sec
 ----------------------------------------------------------
 Test Passed.
-"test_compositor_cpp" end time: Dec 13 21:58 IST
+"test_compositor_cpp" end time: Dec 13 22:19 IST
 "test_compositor_cpp" time elapsed: 00:00:00
 ----------------------------------------------------------
 
-End testing: Dec 13 21:58 IST
+End testing: Dec 13 22:19 IST

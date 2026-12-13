@@ -24,6 +24,10 @@ hardware = [
     "webrtcvad>=2.0.10",
     "pynput>=1.7.6",
 ]
+gpu = [
+    "torch>=2.2.0",
+    "torchvision>=0.17.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

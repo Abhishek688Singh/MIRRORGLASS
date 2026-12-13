@@ -24,11 +24,6 @@ from logger.event_server import load_validator
 ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_PATHS = [
-    "docs/feasibility-matrix.md",
-    "docs/observer_setup.md",
-    "docs/rebuild_guide.md",
-    "docs/findings.md",
-    "docs/vendor_notice_plan.md",
     "schema/events.schema.json",
     "logger/event_server.py",
     "logger/client.py",

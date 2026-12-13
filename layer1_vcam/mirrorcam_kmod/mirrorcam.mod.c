@@ -18,7 +18,13 @@ __section(".gnu.linkonce.this_module") = {
 
 static const struct modversion_info ____versions[]
 __used __section("__versions") = {
+	{ 0x9479a1e8, "strnlen" },
+	{ 0xd70733be, "sized_strscpy" },
+	{ 0xe54e0a6b, "__fortify_panic" },
+	{ 0x2f2b21e7, "video_unregister_device" },
+	{ 0x2b9f6dad, "vb2_queue_release" },
 	{ 0xe423e854, "v4l2_device_unregister" },
+	{ 0xf1de9e85, "vfree" },
 	{ 0xcb8b6ec6, "kfree" },
 	{ 0xde2123bc, "vb2_plane_vaddr" },
 	{ 0x27683a56, "memset" },
@@ -31,6 +37,7 @@ __used __section("__versions") = {
 	{ 0x58fe484a, "__kmalloc_cache_noprof" },
 	{ 0x9aa6980d, "mutex_init_generic" },
 	{ 0x02f9bbf0, "timer_init_key" },
+	{ 0xd7a59a65, "vzalloc_noprof" },
 	{ 0x1d4cc622, "v4l2_device_register" },
 	{ 0xa183d4d5, "vb2_vmalloc_memops" },
 	{ 0xab9887e1, "vb2_queue_init" },
@@ -56,22 +63,29 @@ __used __section("__versions") = {
 	{ 0xd272d446, "__x86_return_thunk" },
 	{ 0x75178bdc, "video_devdata" },
 	{ 0xe8213e80, "_printk" },
+	{ 0xa8ca1b76, "__kvmalloc_node_noprof" },
+	{ 0x5cb46e6d, "validate_usercopy_range" },
+	{ 0xa61fd7aa, "__check_object_size" },
+	{ 0x092a35a2, "_copy_from_user" },
 	{ 0x11f4259a, "_raw_spin_lock_irqsave" },
+	{ 0xa53f4e29, "memcpy" },
 	{ 0x444885a7, "_raw_spin_unlock_irqrestore" },
+	{ 0xf1de9e85, "kvfree" },
 	{ 0xdc352a3b, "__list_add_valid_or_report" },
 	{ 0x058c185a, "jiffies" },
 	{ 0x32feeafc, "mod_timer" },
-	{ 0x9479a1e8, "strnlen" },
-	{ 0xd70733be, "sized_strscpy" },
-	{ 0xe54e0a6b, "__fortify_panic" },
-	{ 0x2f2b21e7, "video_unregister_device" },
-	{ 0x2b9f6dad, "vb2_queue_release" },
 	{ 0x64cdbc79, "module_layout" },
 };
 
 static const u32 ____version_ext_crcs[]
 __used __section("__version_ext_crcs") = {
+	0x9479a1e8,
+	0xd70733be,
+	0xe54e0a6b,
+	0x2f2b21e7,
+	0x2b9f6dad,
 	0xe423e854,
+	0xf1de9e85,
 	0xcb8b6ec6,
 	0xde2123bc,
 	0x27683a56,
@@ -84,6 +98,7 @@ __used __section("__version_ext_crcs") = {
 	0x58fe484a,
 	0x9aa6980d,
 	0x02f9bbf0,
+	0xd7a59a65,
 	0x1d4cc622,
 	0xa183d4d5,
 	0xab9887e1,
@@ -109,21 +124,28 @@ __used __section("__version_ext_crcs") = {
 	0xd272d446,
 	0x75178bdc,
 	0xe8213e80,
+	0xa8ca1b76,
+	0x5cb46e6d,
+	0xa61fd7aa,
+	0x092a35a2,
 	0x11f4259a,
+	0xa53f4e29,
 	0x444885a7,
+	0xf1de9e85,
 	0xdc352a3b,
 	0x058c185a,
 	0x32feeafc,
-	0x9479a1e8,
-	0xd70733be,
-	0xe54e0a6b,
-	0x2f2b21e7,
-	0x2b9f6dad,
 	0x64cdbc79,
 };
 static const char ____version_ext_names[]
 __used __section("__version_ext_names") =
+	"strnlen\0"
+	"sized_strscpy\0"
+	"__fortify_panic\0"
+	"video_unregister_device\0"
+	"vb2_queue_release\0"
 	"v4l2_device_unregister\0"
+	"vfree\0"
 	"kfree\0"
 	"vb2_plane_vaddr\0"
 	"memset\0"
@@ -136,6 +158,7 @@ __used __section("__version_ext_names") =
 	"__kmalloc_cache_noprof\0"
 	"mutex_init_generic\0"
 	"timer_init_key\0"
+	"vzalloc_noprof\0"
 	"v4l2_device_register\0"
 	"vb2_vmalloc_memops\0"
 	"vb2_queue_init\0"
@@ -161,20 +184,21 @@ __used __section("__version_ext_names") =
 	"__x86_return_thunk\0"
 	"video_devdata\0"
 	"_printk\0"
+	"__kvmalloc_node_noprof\0"
+	"validate_usercopy_range\0"
+	"__check_object_size\0"
+	"_copy_from_user\0"
 	"_raw_spin_lock_irqsave\0"
+	"memcpy\0"
 	"_raw_spin_unlock_irqrestore\0"
+	"kvfree\0"
 	"__list_add_valid_or_report\0"
 	"jiffies\0"
 	"mod_timer\0"
-	"strnlen\0"
-	"sized_strscpy\0"
-	"__fortify_panic\0"
-	"video_unregister_device\0"
-	"vb2_queue_release\0"
 	"module_layout\0"
 ;
 
-MODULE_INFO(depends, "videodev,videobuf2-common,videobuf2-vmalloc,videobuf2-v4l2");
+MODULE_INFO(depends, "videodev,videobuf2-v4l2,videobuf2-common,videobuf2-vmalloc");
 
 
-MODULE_INFO(srcversion, "B0FCD55E1F83F68750EE756");
+MODULE_INFO(srcversion, "75A360111FE05C195FF13F8");

@@ -32,7 +32,7 @@ from layer2_player.player import PlaybackEngine
 from layer3_control.estop import EStopController
 from layer3_control.fsm import ControllerFSM
 from layer3_control.hotkeys import HotkeyRouter
-from layer3_control.mic_gate import HybridSpeechGate, query_os_mic_unmuted
+from layer3_control.mic_gate import HybridSpeechGate, WebRtcVadGate, query_os_mic_unmuted
 from layer4_lipsync.audio_delay import AudioDelayLine
 from layer4_lipsync.lipsync_engine import LipSyncEngine
 from logger.client import EventClient
@@ -130,11 +130,15 @@ class LiveMicAudio:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._proc: Optional[subprocess.Popen[bytes]] = None
+        self._out_proc: Optional[subprocess.Popen[bytes]] = None
         self._thread: Optional[threading.Thread] = None
+        self._vad = WebRtcVadGate()
+        self._delay_line: Optional[AudioDelayLine] = None
 
-    def start(self) -> None:
+    def start(self, delay_line: Optional[AudioDelayLine] = None) -> None:
         import shutil
 
+        self._delay_line = delay_line
         if shutil.which("parec") is None:
             return
         try:
@@ -143,6 +147,13 @@ class LiveMicAudio:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
+            if shutil.which("pacat") is not None and delay_line is not None:
+                self._out_proc = subprocess.Popen(
+                    ["pacat", "--device=mirrorcam_sink", "--format=float32le", "--rate=16000", "--channels=1"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             self._thread = threading.Thread(target=self._reader_loop, daemon=True)
             self._thread.start()
         except Exception:
@@ -156,6 +167,13 @@ class LiveMicAudio:
             if len(raw) < nbytes:
                 break
             arr = np.frombuffer(raw, dtype=np.float32).copy()
+            if self._delay_line is not None:
+                delayed = self._delay_line.push_and_pop(arr)
+                if self._out_proc is not None and self._out_proc.stdin is not None and self._out_proc.poll() is None:
+                    try:
+                        self._out_proc.stdin.write(delayed.tobytes())
+                    except (BrokenPipeError, OSError):
+                        self._out_proc = None
             with self._lock:
                 self._chunk = arr
 
@@ -163,8 +181,7 @@ class LiveMicAudio:
         if self._proc is not None and self._proc.poll() is None:
             with self._lock:
                 chunk = self._chunk.copy()
-            rms = float(np.sqrt(np.mean(chunk ** 2)))
-            return chunk, rms > 0.015
+            return chunk, self._vad.is_speech(chunk)
         # Fallback: natural syllable-cadence envelope (not a static constant)
         t = frame_idx / 30.0
         amp = 0.25 * max(0.0, float(np.sin(2.0 * np.pi * 2.2 * t) * np.sin(2.0 * np.pi * 0.45 * t)))
@@ -174,6 +191,7 @@ class LiveMicAudio:
     def stop(self) -> None:
         self._stop.set()
         _terminate_proc(self._proc)
+        _terminate_proc(self._out_proc)
 
 
 class MirrorGlassGUI:
@@ -621,7 +639,7 @@ class MirrorGlassGUI:
         writer_proc: Optional[subprocess.Popen[bytes]] = None
         vcam_proc: Optional[subprocess.Popen[bytes]] = None
         mic_audio = LiveMicAudio()
-        mic_audio.start()
+        mic_audio.start(delay_line=audio_delay)
 
         try:
             if not synthetic:

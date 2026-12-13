@@ -21,6 +21,8 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/timer.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 #include <linux/jiffies.h>
 #include <linux/videodev2.h>
 #include <media/v4l2-device.h>
@@ -78,6 +80,10 @@ struct mirrorcam_dev {
     struct list_head buf_list;
     struct timer_list frame_timer;
     struct v4l2_pix_format fmt;
+    u8 *frame_buf;
+    size_t frame_buf_size;
+    spinlock_t frame_lock;
+    bool has_frame;
     u32 sequence;
     u32 active_source;
     bool streaming;
@@ -90,9 +96,16 @@ static void mirrorcam_fill_frame(struct mirrorcam_dev *dev, struct mirrorcam_buf
     void *vaddr = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
     size_t size = dev->fmt.sizeimage;
     u8 fill_byte = (dev->active_source == 0) ? 0x20 : 0x60;
+    unsigned long flags;
 
     if (vaddr && size > 0) {
-        memset(vaddr, fill_byte, size);
+        spin_lock_irqsave(&dev->frame_lock, flags);
+        if (dev->has_frame && dev->frame_buf && dev->frame_buf_size >= size) {
+            memcpy(vaddr, dev->frame_buf, size);
+        } else {
+            memset(vaddr, fill_byte, size);
+        }
+        spin_unlock_irqrestore(&dev->frame_lock, flags);
     }
     buf->vb.vb2_buf.timestamp = ktime_get_ns();
     buf->vb.sequence = dev->sequence++;
@@ -291,11 +304,42 @@ static const struct v4l2_ioctl_ops mirrorcam_ioctl_ops = {
     .vidioc_default           = mirrorcam_default_ioctl,
 };
 
+static ssize_t mirrorcam_fop_write(struct file *file, const char __user *buf,
+                                   size_t count, loff_t *ppos)
+{
+    struct mirrorcam_dev *dev = video_drvdata(file);
+    size_t to_copy;
+    unsigned long flags;
+    u8 *staging;
+
+    if (!dev || !dev->frame_buf || dev->frame_buf_size == 0)
+        return -EINVAL;
+
+    to_copy = min(count, dev->frame_buf_size);
+    staging = kvmalloc(to_copy, GFP_KERNEL);
+    if (!staging)
+        return -ENOMEM;
+
+    if (copy_from_user(staging, buf, to_copy)) {
+        kvfree(staging);
+        return -EFAULT;
+    }
+
+    spin_lock_irqsave(&dev->frame_lock, flags);
+    memcpy(dev->frame_buf, staging, to_copy);
+    dev->has_frame = true;
+    spin_unlock_irqrestore(&dev->frame_lock, flags);
+
+    kvfree(staging);
+    return (ssize_t)to_copy;
+}
+
 static const struct v4l2_file_operations mirrorcam_fops = {
     .owner          = THIS_MODULE,
     .open           = v4l2_fh_open,
     .release        = vb2_fop_release,
     .read           = vb2_fop_read,
+    .write          = mirrorcam_fop_write,
     .poll           = vb2_fop_poll,
     .unlocked_ioctl = video_ioctl2,
     .mmap           = vb2_fop_mmap,
@@ -312,6 +356,7 @@ static int __init mirrorcam_init(void)
 
     mutex_init(&g_dev->lock);
     spin_lock_init(&g_dev->qlock);
+    spin_lock_init(&g_dev->frame_lock);
     INIT_LIST_HEAD(&g_dev->buf_list);
     timer_setup(&g_dev->frame_timer, mirrorcam_timer_cb, 0);
 
@@ -322,7 +367,14 @@ static int __init mirrorcam_init(void)
     g_dev->fmt.bytesperline = MIRRORCAM_DEFAULT_WIDTH * 2;
     g_dev->fmt.sizeimage = g_dev->fmt.bytesperline * MIRRORCAM_DEFAULT_HEIGHT;
     g_dev->fmt.colorspace = V4L2_COLORSPACE_REC709;
+    g_dev->frame_buf_size = g_dev->fmt.sizeimage;
+    g_dev->frame_buf = vzalloc(g_dev->frame_buf_size);
+    if (!g_dev->frame_buf) {
+        ret = -ENOMEM;
+        goto err_free;
+    }
 
+    strscpy(g_dev->v4l2_dev.name, "mirrorcam", sizeof(g_dev->v4l2_dev.name));
     ret = v4l2_device_register(NULL, &g_dev->v4l2_dev);
     if (ret)
         goto err_free;
@@ -364,6 +416,7 @@ err_vb2:
 err_v4l2:
     v4l2_device_unregister(&g_dev->v4l2_dev);
 err_free:
+    vfree(g_dev->frame_buf);
     kfree(g_dev);
     g_dev = NULL;
     return ret;
@@ -376,6 +429,7 @@ static void __exit mirrorcam_exit(void)
     video_unregister_device(&g_dev->vdev);
     vb2_queue_release(&g_dev->vb_queue);
     v4l2_device_unregister(&g_dev->v4l2_dev);
+    vfree(g_dev->frame_buf);
     kfree(g_dev);
     g_dev = NULL;
     pr_info("mirrorcam: unloaded cleanly\n");

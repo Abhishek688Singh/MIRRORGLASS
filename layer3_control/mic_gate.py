@@ -66,3 +66,34 @@ class HybridSpeechGate:
             )
         return resolved
 
+
+class WebRtcVadGate:
+    """16 kHz PCM WebRTC VAD wrapper (falls back to RMS threshold if webrtcvad is unavailable)."""
+
+    def __init__(self, aggressiveness: int = 2, sample_rate: int = 16000, rms_threshold: float = 0.015) -> None:
+        self.sample_rate = sample_rate
+        self.rms_threshold = rms_threshold
+        self._vad = None
+        try:
+            import webrtcvad  # type: ignore
+
+            self._vad = webrtcvad.Vad(aggressiveness)
+        except ImportError:
+            self._vad = None
+
+    def is_speech(self, audio_float32: "object") -> bool:
+        import numpy as np
+
+        arr = np.asarray(audio_float32, dtype=np.float32).ravel()
+        if arr.size == 0:
+            return False
+        if self._vad is not None:
+            frame_len = int(self.sample_rate * 0.02)  # 20 ms (320 samples @ 16 kHz)
+            pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+            for start in range(0, len(pcm16) - frame_len + 1, frame_len):
+                if self._vad.is_speech(pcm16[start : start + frame_len].tobytes(), self.sample_rate):
+                    return True
+            return False
+        rms = float(np.sqrt(np.mean(arr ** 2)))
+        return rms > self.rms_threshold
+

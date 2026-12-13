@@ -71,16 +71,35 @@ class LipSyncEngine:
         checkpoint_path: Optional[str | Path] = None,
         events: Optional[EventClient] = None,
         budget_ms: float = TARGET_LATENCY_BUDGET_MS,
+        device: Optional[str] = None,
     ) -> None:
-        self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
+        default_ckpt = Path(__file__).resolve().parent.parent / "models" / "wav2lip_gan.pth"
+        self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else (default_ckpt if default_ckpt.exists() else None)
         self.events = events or EventClient(layer="L4")
         self.budget_ms = budget_ms
         self._last_budget_log_ns = 0
+        self._torch_model = None
+        self._device = device or "cpu"
         if self.checkpoint_path and self.checkpoint_path.exists():
             self.events.emit(
                 "checkpoint_hash",
                 {"backend": "wav2lip", "path": str(self.checkpoint_path), "sha256": sha256_file(self.checkpoint_path)},
             )
+            self._try_load_torch_model(self.checkpoint_path)
+
+    def _try_load_torch_model(self, path: Path) -> None:
+        try:
+            import torch  # type: ignore
+
+            self._device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._torch_model = torch.jit.load(str(path), map_location=self._device)
+            self._torch_model.eval()
+        except Exception:
+            self._torch_model = None
+
+    @property
+    def using_cuda_model(self) -> bool:
+        return self._torch_model is not None and self._device == "cuda"
 
     def process_frame(
         self,
@@ -103,30 +122,40 @@ class LipSyncEngine:
         h, w, _ = frame_bgr.shape
         bbox = mouth_bbox or (int(w * 0.38), int(h * 0.56), int(w * 0.62), int(h * 0.78))
         x1, y1, x2, y2 = bbox
-        # Audio-reactive mouth-opening / jaw warp when torch/CUDA checkpoint is not loaded
-        energy = float(np.sqrt(np.mean(audio_chunk_16k.astype(np.float32) ** 2))) if len(audio_chunk_16k) else 0.0
         patch = frame_bgr[y1:y2, x1:x2].copy()
         ph, pw = patch.shape[:2]
-        open_px = min(16.0, energy * 55.0)
-        if ph >= 16 and pw >= 16 and open_px >= 0.5:
-            ys = np.arange(ph, dtype=np.float32)
-            cy = ph * 0.42
-            # Smooth lower-lip / jaw downward displacement peaking just below mouth center
-            below = np.clip((ys - cy) / max(1.0, ph - cy), 0.0, 1.0)
-            disp_y = open_px * np.sin(below * np.pi)
-            xs = np.linspace(-1.0, 1.0, pw, dtype=np.float32)
-            horiz_weight = np.clip(1.0 - xs * xs, 0.0, 1.0)
-            src_y = np.clip(
-                np.round(ys[:, None] - disp_y[:, None] * horiz_weight[None, :]).astype(np.int32),
-                0,
-                ph - 1,
-            )
-            src_x = np.broadcast_to(np.arange(pw, dtype=np.int32)[None, :], (ph, pw))
-            patch = patch[src_y, src_x]
-            # Subtle inner-mouth shadow proportional to opening
-            gap = np.exp(-0.5 * ((ys - (cy + open_px * 0.25)) / max(1.5, open_px * 0.45)) ** 2)
-            shade = 1.0 - (0.35 * min(1.0, open_px / 12.0)) * gap[:, None] * horiz_weight[None, :]
-            patch = np.clip(patch.astype(np.float32) * shade[:, :, None], 0.0, 255.0).astype(np.uint8)
+
+        if self._torch_model is not None and ph > 0 and pw > 0:
+            import torch  # type: ignore
+
+            with torch.no_grad():
+                face_t = torch.from_numpy(patch[:, :, ::-1].copy()).to(self._device).float().permute(2, 0, 1).unsqueeze(0) / 255.0
+                face_t = torch.nn.functional.interpolate(face_t, size=(96, 96), mode="bilinear", align_corners=False)
+                aud_t = torch.from_numpy(audio_chunk_16k.astype(np.float32)).to(self._device).unsqueeze(0)
+                out_t = self._torch_model(aud_t, face_t)
+                out_t = torch.nn.functional.interpolate(out_t, size=(ph, pw), mode="bilinear", align_corners=False)
+                patch = (out_t.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255.0).astype(np.uint8)[:, :, ::-1]
+        else:
+            # Audio-reactive mouth-opening / jaw warp when torch/CUDA checkpoint is not loaded
+            energy = float(np.sqrt(np.mean(audio_chunk_16k.astype(np.float32) ** 2))) if len(audio_chunk_16k) else 0.0
+            open_px = min(16.0, energy * 55.0)
+            if ph >= 16 and pw >= 16 and open_px >= 0.5:
+                ys = np.arange(ph, dtype=np.float32)
+                cy = ph * 0.42
+                below = np.clip((ys - cy) / max(1.0, ph - cy), 0.0, 1.0)
+                disp_y = open_px * np.sin(below * np.pi)
+                xs = np.linspace(-1.0, 1.0, pw, dtype=np.float32)
+                horiz_weight = np.clip(1.0 - xs * xs, 0.0, 1.0)
+                src_y = np.clip(
+                    np.round(ys[:, None] - disp_y[:, None] * horiz_weight[None, :]).astype(np.int32),
+                    0,
+                    ph - 1,
+                )
+                src_x = np.broadcast_to(np.arange(pw, dtype=np.int32)[None, :], (ph, pw))
+                patch = patch[src_y, src_x]
+                gap = np.exp(-0.5 * ((ys - (cy + open_px * 0.25)) / max(1.5, open_px * 0.45)) ** 2)
+                shade = 1.0 - (0.35 * min(1.0, open_px / 12.0)) * gap[:, None] * horiz_weight[None, :]
+                patch = np.clip(patch.astype(np.float32) * shade[:, :, None], 0.0, 255.0).astype(np.uint8)
         blended = feathered_mouth_blend(frame_bgr, patch, bbox, feather_px=16)
 
         elapsed_ms = (time.monotonic_ns() - t0) / 1e6

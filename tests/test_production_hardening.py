@@ -4,7 +4,9 @@ import numpy as np
 import pytest
 
 from common.paths import get_data_dir, get_runtime_dir, sanitize_session_id, validate_video_config
+from layer1_vcam.mirrorcam_kmod.shm_to_mirrorcam import bgra_to_yuyv
 from layer2_player.player import VALID_STATES
+from layer3_control.mic_gate import WebRtcVadGate
 from scripts.gui import GESTURE_CLIPS, bgr_to_ppm_bytes, clip_path_for_state
 
 
@@ -64,4 +66,14 @@ def test_gesture_clips_match_player_states(tmp_path: Path) -> None:
         p = clip_path_for_state(tmp_path, state)
         assert p.name == f"{state.lower()}_01.mp4"
         assert p.stem.upper().startswith(state)
+
+
+def test_bgra_to_yuyv_size_and_vad_gate() -> None:
+    bgra = np.full((16, 32, 4), 128, dtype=np.uint8)
+    yuyv = bgra_to_yuyv(bgra)
+    assert len(yuyv) == 16 * 32 * 2
+
+    vad = WebRtcVadGate()
+    assert vad.is_speech(np.zeros(320, dtype=np.float32)) is False
+    assert vad.is_speech(np.full(320, 0.2, dtype=np.float32)) is True
 

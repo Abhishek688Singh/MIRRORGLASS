@@ -1097,6 +1097,11 @@ deps_mirrorcam.o := \
   /usr/src/linux-headers-7.0.0-44-generic/include/asm-generic/module.h \
     $(wildcard include/config/HAVE_MOD_ARCH_SPECIFIC) \
   /usr/src/linux-headers-7.0.0-44-generic/include/generated/uapi/linux/version.h \
+  /usr/src/linux-headers-7.0.0-44-generic/include/linux/vmalloc.h \
+    $(wildcard include/config/HAVE_ARCH_HUGE_VMALLOC) \
+  /usr/src/linux-headers-7.0.0-44-generic/arch/x86/include/asm/vmalloc.h \
+    $(wildcard include/config/HAVE_ARCH_HUGE_VMAP) \
+  /usr/src/linux-headers-7.0.0-44-generic/arch/x86/include/asm/pgtable_areas.h \
   /usr/src/linux-headers-7.0.0-44-generic/include/linux/videodev2.h \
   /usr/src/linux-headers-7.0.0-44-generic/include/uapi/linux/videodev2.h \
     $(wildcard include/config/VIDEO_ADV_DEBUG) \
@@ -1292,7 +1297,6 @@ deps_mirrorcam.o := \
     $(wildcard include/config/ARCH_HAS_HW_PTE_YOUNG) \
     $(wildcard include/config/GUP_GET_PXX_LOW_HIGH) \
     $(wildcard include/config/ARCH_WANT_PMD_MKWRITE) \
-    $(wildcard include/config/HAVE_ARCH_HUGE_VMAP) \
     $(wildcard include/config/X86_ESPFIX64) \
   /usr/src/linux-headers-7.0.0-44-generic/include/linux/memremap.h \
     $(wildcard include/config/DEVICE_PRIVATE) \

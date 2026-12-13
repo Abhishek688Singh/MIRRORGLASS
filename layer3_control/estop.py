@@ -43,3 +43,41 @@ class EStopController:
         self.halted.clear()
         self.fsm.transition("IDLE", trigger="estop_reset")
 
+
+class UsbRelayEStopListener:
+    """Optional USB serial/HID E-Stop listener (/dev/ttyUSB*, /dev/hidraw*) with <100 ms poll."""
+
+    def __init__(self, device_path: str, estop: EStopController, poll_interval_s: float = 0.01) -> None:
+        self.device_path = device_path
+        self.estop = estop
+        self.poll_interval_s = poll_interval_s
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> bool:
+        from pathlib import Path
+
+        if not Path(self.device_path).exists():
+            return False
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return True
+
+    def _run(self) -> None:
+        try:
+            with open(self.device_path, "rb", buffering=0) as dev:
+                while not self._stop.is_set():
+                    data = dev.read(1)
+                    if data and data[0] != 0:
+                        self.estop.trigger(source=f"usb_relay:{self.device_path}")
+                        break
+                    time.sleep(self.poll_interval_s)
+        except OSError:
+            return
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
+
