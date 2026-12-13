@@ -22,6 +22,7 @@ from typing import Optional
 
 import numpy as np
 
+from common.paths import get_data_dir, get_runtime_dir, sanitize_session_id
 from common.shm_ring import DEFAULT_SHM_PATH, ShmRingBuffer
 from layer2_player.player import PlaybackEngine
 from layer3_control.estop import EStopController
@@ -102,9 +103,11 @@ def run_session(
     synthetic: bool = False,
     evdev_device: Optional[str] = None,
 ) -> Path:
-    sdir = ROOT / "sessions" / session_id
+    session_id = sanitize_session_id(session_id)
+    data_dir = get_data_dir(ROOT)
+    sdir = data_dir / "sessions" / session_id
     sdir.mkdir(parents=True, exist_ok=True)
-    sock_path = Path(f"/tmp/mirrorglass_{session_id}.sock")
+    sock_path = get_runtime_dir() / f"mirrorglass_{session_id}.sock"
     events_path = sdir / "events.jsonl"
     out_mkv = sdir / "session_recording.mkv"
 
@@ -128,7 +131,8 @@ def run_session(
     l5_client = EventClient(layer="L5", session_id=session_id, sock_path=sock_path, fallback_jsonl=events_path)
     l6_client = EventClient(layer="L6", session_id=session_id, sock_path=sock_path, fallback_jsonl=events_path)
 
-    player = PlaybackEngine(clips_dir=ROOT / "clips", profile_mode=profile_mode, event_client=l2_client, fps=float(fps), synthetic_shape=(height, width, 3))
+    clips_dir = (data_dir / "clips") if (data_dir / "clips").exists() else (ROOT / "clips")
+    player = PlaybackEngine(clips_dir=clips_dir, profile_mode=profile_mode, event_client=l2_client, fps=float(fps), synthetic_shape=(height, width, 3))
     player.load_corpus()
     fsm = ControllerFSM(initial_state="IDLE", events=l3_client)
     estop = EStopController(fsm=fsm, on_halt=lambda: _sig_handler(0, None), events=l3_client)
@@ -262,6 +266,8 @@ def run_session(
         srv.stop()
         srv_thread.join(timeout=1.0)
         ShmRingBuffer.unlink(DEFAULT_SHM_PATH)
+        if sock_path.exists():
+            sock_path.unlink(missing_ok=True)
 
     tracer.export(sdir / "perfetto_trace.json")
     package_session(sdir, session_id=session_id, scenario="live_mixed_switch", profile_mode=profile_mode, render_mkv=True)

@@ -129,7 +129,12 @@ class PlaybackEngine:
         frame_idx = int(round(t_sec * self.fps))
         clip = self._get_or_make_frames(self._state)
         n = len(clip.frames)
-        idx = frame_idx % n
+        if self._state in ("IDLE", "SPEAK_NEUTRAL", "SPEAK_EMPHATIC") and n > 2:
+            period = 2 * n - 2
+            pos = frame_idx % period
+            idx = pos if pos < n else period - pos
+        else:
+            idx = frame_idx % n
         if frame_idx > 0 and idx == 0:
             self._loop_counts[self._state] = self._loop_counts.get(self._state, 0) + 1
             self.events.emit("loop_iteration", {"state": self._state, "clip_id": clip.clip_id, "iteration": self._loop_counts[self._state]})

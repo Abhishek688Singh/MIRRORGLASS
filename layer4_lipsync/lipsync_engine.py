@@ -101,14 +101,32 @@ class LipSyncEngine:
         self.events.emit("inference_start", {"backend": "wav2lip", "samples": int(len(audio_chunk_16k))})
 
         h, w, _ = frame_bgr.shape
-        bbox = mouth_bbox or (w // 3, int(h * 0.55), (2 * w) // 3, int(h * 0.85))
+        bbox = mouth_bbox or (int(w * 0.38), int(h * 0.56), int(w * 0.62), int(h * 0.78))
         x1, y1, x2, y2 = bbox
-        # Deterministic audio-reactive mouth modulation when torch/CUDA checkpoint is not loaded
+        # Audio-reactive mouth-opening / jaw warp when torch/CUDA checkpoint is not loaded
         energy = float(np.sqrt(np.mean(audio_chunk_16k.astype(np.float32) ** 2))) if len(audio_chunk_16k) else 0.0
         patch = frame_bgr[y1:y2, x1:x2].copy()
-        if patch.size > 0:
-            delta = int(min(25.0, energy * 40.0))
-            patch = np.clip(patch.astype(np.int16) + delta, 0, 255).astype(np.uint8)
+        ph, pw = patch.shape[:2]
+        open_px = min(16.0, energy * 55.0)
+        if ph >= 16 and pw >= 16 and open_px >= 0.5:
+            ys = np.arange(ph, dtype=np.float32)
+            cy = ph * 0.42
+            # Smooth lower-lip / jaw downward displacement peaking just below mouth center
+            below = np.clip((ys - cy) / max(1.0, ph - cy), 0.0, 1.0)
+            disp_y = open_px * np.sin(below * np.pi)
+            xs = np.linspace(-1.0, 1.0, pw, dtype=np.float32)
+            horiz_weight = np.clip(1.0 - xs * xs, 0.0, 1.0)
+            src_y = np.clip(
+                np.round(ys[:, None] - disp_y[:, None] * horiz_weight[None, :]).astype(np.int32),
+                0,
+                ph - 1,
+            )
+            src_x = np.broadcast_to(np.arange(pw, dtype=np.int32)[None, :], (ph, pw))
+            patch = patch[src_y, src_x]
+            # Subtle inner-mouth shadow proportional to opening
+            gap = np.exp(-0.5 * ((ys - (cy + open_px * 0.25)) / max(1.5, open_px * 0.45)) ** 2)
+            shade = 1.0 - (0.35 * min(1.0, open_px / 12.0)) * gap[:, None] * horiz_weight[None, :]
+            patch = np.clip(patch.astype(np.float32) * shade[:, :, None], 0.0, 255.0).astype(np.uint8)
         blended = feathered_mouth_blend(frame_bgr, patch, bbox, feather_px=16)
 
         elapsed_ms = (time.monotonic_ns() - t0) / 1e6

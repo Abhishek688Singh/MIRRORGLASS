@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# CMake / C++ build artifacts
+build/
+
+# Packaging outputs
+dist/
+*.deb
+*.tar.gz
+
+# Linux kernel module build artifacts (layer1_vcam/mirrorcam_kmod)
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+.*.cmd
+Module.symvers
+modules.order
+
+# Runtime user data (recorded clips & sessions)
+clips/
+sessions/
+

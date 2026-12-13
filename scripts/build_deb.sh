@@ -18,6 +18,7 @@ cmake --build "${ROOT}/build" --target mirrorglass_compositor -j"$(nproc)"
 PKG_ROOT="${STAGE_DIR}/${PKG_NAME}_${VERSION}_${ARCH}"
 mkdir -p "${PKG_ROOT}/DEBIAN"
 mkdir -p "${PKG_ROOT}/usr/bin"
+mkdir -p "${PKG_ROOT}/usr/share/applications"
 mkdir -p "${PKG_ROOT}/opt/mirrorglass"
 
 # Binary
@@ -53,6 +54,24 @@ exec "${MIRRORGLASS_PYTHON:-python3}" /opt/mirrorglass/scripts/audit_pipeline.py
 EOF
 chmod 0755 "${PKG_ROOT}/usr/bin/mirrorglass-audit"
 
+cat > "${PKG_ROOT}/usr/bin/mirrorglass-gui" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/opt/mirrorglass${PYTHONPATH:+:${PYTHONPATH}}"
+exec "${MIRRORGLASS_PYTHON:-python3}" /opt/mirrorglass/scripts/gui.py "$@"
+EOF
+chmod 0755 "${PKG_ROOT}/usr/bin/mirrorglass-gui"
+
+cat > "${PKG_ROOT}/usr/share/applications/mirrorglass.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=MIRRORGLASS
+Comment=Real-time Virtual Camera & Pipeline Controller
+Exec=mirrorglass-gui
+Terminal=false
+Categories=AudioVideo;Video;
+EOF
+
 # Installed-Size in KiB
 INSTALLED_SIZE="$(du -sk "${PKG_ROOT}" | awk '{print $1}')"
 
@@ -64,11 +83,11 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: MIRRORGLASS Team <dev@mirrorglass.local>
-Depends: python3 (>= 3.11), ffmpeg, python3-numpy, python3-scipy, python3-jsonschema, python3-av
+Depends: python3 (>= 3.11), python3-tk, ffmpeg, python3-numpy, python3-scipy, python3-jsonschema, python3-av
 Recommends: v4l2loopback-dkms
 Description: MIRRORGLASS real-time virtual camera and ground-truth dataset pipeline
  Installs the C++ shared-memory compositor (mirrorglass_compositor) and
- Python CLI entrypoints (mirrorglass-session, mirrorglass-audit).
+ Python CLI/GUI entrypoints (mirrorglass-gui, mirrorglass-session, mirrorglass-audit).
 EOF
 
 # 3. Build .deb
