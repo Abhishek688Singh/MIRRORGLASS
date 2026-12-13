@@ -254,8 +254,18 @@ def run_session(
         if evdev_listener is not None:
             evdev_listener.stop()
         if cam_proc is not None:
+            for stream in (cam_proc.stdout, cam_proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
             cam_proc.terminate()
-            cam_proc.wait(timeout=3)
+            try:
+                cam_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                cam_proc.kill()
+                cam_proc.wait(timeout=2)
         if writer_proc.stdin is not None:
             writer_proc.stdin.close()
         writer_proc.wait(timeout=10)

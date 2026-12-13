@@ -10,6 +10,7 @@ Provides a live control & preview interface for the MIRRORGLASS pipeline:
 from __future__ import annotations
 
 import glob
+import os
 import queue
 import subprocess
 import sys
@@ -28,6 +29,7 @@ if str(ROOT) not in sys.path:
 
 from common.paths import get_data_dir, get_runtime_dir, sanitize_session_id, validate_video_config
 from common.shm_ring import DEFAULT_SHM_PATH, ShmRingBuffer
+from layer1_vcam.mirrorcam_kmod.shm_to_mirrorcam import bgra_to_yuyv
 from layer2_player.player import PlaybackEngine
 from layer3_control.estop import EStopController
 from layer3_control.fsm import ControllerFSM
@@ -312,6 +314,17 @@ class MirrorGlassGUI:
             btn_del.pack(side=tk.LEFT)
             self._clip_widgets[state] = (dot, btn_rec, btn_play, btn_del)
 
+        ttk.Label(clips_panel, text="2. Calibration & Setup", style="Header.TLabel").pack(anchor=tk.W, pady=(16, 4))
+        self.btn_baseline = tk.Button(
+            clips_panel, text="Capture Baseline (10s) + FFT", bg="#0f766e", fg="#ffffff",
+            font=("Sans", 9, "bold"), command=self._capture_baseline_async, pady=6, relief=tk.FLAT, anchor=tk.W, padx=8,
+        )
+        self.btn_baseline.pack(fill=tk.X, pady=3)
+        tk.Button(
+            clips_panel, text="Setup Virtual Mic (PulseAudio)", bg="#374151", fg="#ffffff",
+            font=("Sans", 9, "bold"), command=self._setup_virtual_mic, pady=6, relief=tk.FLAT, anchor=tk.W, padx=8,
+        ).pack(fill=tk.X, pady=3)
+
         left = ttk.Frame(mid)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -548,6 +561,69 @@ class MirrorGlassGUI:
             self._log(f"Deleted {path.name} — ready to re-record.")
         self._refresh_clip_buttons()
 
+    def _capture_baseline_async(self) -> None:
+        if self._running or self._clip_recording_state is not None:
+            messagebox.showinfo("Busy", "Stop active recording/session before capturing baseline.")
+            return
+        camera = self.var_camera.get().strip()
+        if not camera:
+            messagebox.showerror("Invalid Camera", "Select an input camera device first.")
+            return
+        self.btn_baseline.config(state=tk.DISABLED)
+        threading.Thread(target=self._capture_baseline_worker, args=(camera,), daemon=True).start()
+
+    def _capture_baseline_worker(self, camera: str) -> None:
+        cal_dir = get_data_dir(ROOT) / "calibration"
+        cal_dir.mkdir(parents=True, exist_ok=True)
+        out_file = cal_dir / "real_cam_baseline.mkv"
+        try:
+            self._log(f"Capturing 10s calibration baseline from {camera} -> {out_file.name}...")
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "v4l2", "-framerate", "30", "-video_size", "1280x720",
+                    "-i", camera, "-t", "10", "-c:v", "libx264", "-crf", "18",
+                    "-pix_fmt", "yuv420p", str(out_file),
+                ],
+                capture_output=True, text=True, check=False, timeout=25,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or "ffmpeg baseline capture failed")
+            self._log(f"Saved baseline: {out_file}")
+
+            from layer2_player.motion import MotionAugmentor, fit_noise_profile_from_video
+            from layer2_player.tools.fft_check import compute_loop_fft_peak_ratio
+
+            prof = fit_noise_profile_from_video(out_file)
+            idle_path = clip_path_for_state(self._clips_dir(), "IDLE")
+            if idle_path.exists():
+                import av  # type: ignore
+
+                with av.open(str(idle_path)) as c:
+                    base = [f.to_ndarray(format="bgr24") for _, f in zip(range(90), c.decode(video=0))]
+                if base:
+                    plain = [MotionAugmentor("plain", seed=1).apply(base[i % len(base)], i / 30.0)[0] for i in range(120)]
+                    matched = [MotionAugmentor("matched", profile=prof, seed=2).apply(base[i % len(base)], i / 30.0)[0] for i in range(120)]
+                    r_plain = compute_loop_fft_peak_ratio(plain)
+                    r_matched = compute_loop_fft_peak_ratio(matched)
+                    self._log(f"FFT check: plain_peak={r_plain:.4f} vs matched_peak={r_matched:.4f} (sigma={prof.sigma:.2f})")
+        except Exception as exc:
+            self._log(f"Baseline error: {exc}")
+            self.root.after(0, lambda msg=str(exc): messagebox.showerror("Baseline Error", msg))
+        finally:
+            self.root.after(0, lambda: self.btn_baseline.config(state=tk.NORMAL))
+
+    def _setup_virtual_mic(self) -> None:
+        script = ROOT / "layer1_vcam" / "audio" / "setup_virtual_mic.sh"
+        try:
+            res = subprocess.run(["bash", str(script), "A"], capture_output=True, text=True, check=False, timeout=10)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or "setup_virtual_mic.sh failed")
+            self._log(res.stdout.strip() or "Virtual mic mirrorcam_sink ready.")
+        except Exception as exc:
+            self._log(f"Virtual mic setup error: {exc}")
+            messagebox.showerror("Virtual Mic Error", str(exc))
+
     def start_session(self) -> None:
         if self._running:
             return
@@ -638,6 +714,7 @@ class MirrorGlassGUI:
         cam_proc: Optional[subprocess.Popen[bytes]] = None
         writer_proc: Optional[subprocess.Popen[bytes]] = None
         vcam_proc: Optional[subprocess.Popen[bytes]] = None
+        vcam_fd: Optional[int] = None
         mic_audio = LiveMicAudio()
         mic_audio.start(delay_line=audio_delay)
 
@@ -653,7 +730,14 @@ class MirrorGlassGUI:
 
             if stream_vcam:
                 if not Path(vcam_device).exists():
-                    self._log(f"VCam {vcam_device} not found; skipping VCam output (load v4l2loopback first).")
+                    self._log(f"VCam {vcam_device} not found; skipping VCam output (load mirrorcam.ko or v4l2loopback first).")
+                elif Path("/sys/module/mirrorcam").exists():
+                    try:
+                        vcam_fd = os.open(vcam_device, os.O_WRONLY)
+                        self._log(f"Streaming YUYV directly to mirrorcam.ko at {vcam_device} (ready for Meet/Zoom)")
+                    except OSError as exc:
+                        self._log(f"Failed to open mirrorcam {vcam_device}: {exc}")
+                        vcam_fd = None
                 else:
                     vcam_proc = open_v4l2_writer(vcam_device, width, height, fps)
                     time.sleep(0.2)
@@ -661,7 +745,9 @@ class MirrorGlassGUI:
                         self._log(f"VCam {vcam_device} failed to open: {_read_stderr(vcam_proc)}")
                         vcam_proc = None
                     else:
-                        self._log(f"Streaming live feed to {vcam_device} (ready for Zoom)")
+                        self._log(f"Streaming live feed to {vcam_device} via v4l2loopback (ready for Meet/Zoom)")
+
+            self._log(f"LipSync backend: {'Wav2Lip+S3FD CUDA' if lipsync.using_cuda_model else 'NumPy fallback'}")
 
             l6_client.emit("session_start", {"camera": camera, "synthetic": synthetic, "vcam": vcam_device})
             self._log(f"Session {session_id} started -> {sdir}")
@@ -738,7 +824,14 @@ class MirrorGlassGUI:
                             _terminate_proc(writer_proc)
                             writer_proc = None
 
-                    if vcam_proc is not None and vcam_proc.stdin is not None:
+                    if vcam_fd is not None:
+                        try:
+                            os.write(vcam_fd, bgra_to_yuyv(bgra))
+                        except OSError as exc:
+                            self._log(f"mirrorcam write stopped: {exc}")
+                            os.close(vcam_fd)
+                            vcam_fd = None
+                    elif vcam_proc is not None and vcam_proc.stdin is not None:
                         try:
                             vcam_proc.stdin.write(out_bgr.tobytes())
                         except (BrokenPipeError, OSError):
@@ -763,6 +856,11 @@ class MirrorGlassGUI:
             self.root.after(0, lambda msg=str(exc): messagebox.showerror("MIRRORGLASS Error", msg))
         finally:
             mic_audio.stop()
+            if vcam_fd is not None:
+                try:
+                    os.close(vcam_fd)
+                except OSError:
+                    pass
             _terminate_proc(cam_proc)
             _terminate_proc(writer_proc)
             _terminate_proc(vcam_proc)

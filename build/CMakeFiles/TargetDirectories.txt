@@ -1,6 +1,0 @@
-/home/abhishek/Vcam/build/CMakeFiles/mirrorglass_compositor.dir
-/home/abhishek/Vcam/build/CMakeFiles/test_shm_cpp.dir
-/home/abhishek/Vcam/build/CMakeFiles/test_compositor_cpp.dir
-/home/abhishek/Vcam/build/CMakeFiles/test.dir
-/home/abhishek/Vcam/build/CMakeFiles/edit_cache.dir
-/home/abhishek/Vcam/build/CMakeFiles/rebuild_cache.dir

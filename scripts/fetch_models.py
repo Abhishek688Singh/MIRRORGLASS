@@ -13,13 +13,13 @@ DEFAULT_MODELS_DIR = ROOT / "models"
 MODEL_REGISTRY = {
     "wav2lip_gan": {
         "filename": "wav2lip_gan.pth",
-        "url": "https://iiitaphyd-my.sharepoint.com/personal/radrabha_m_research_iiit_ac_in/_layouts/15/download.aspx?share=EdjI7bZlgApMqsVoEUUXpLsBxqXbn5z8VTmoxp55YNDcIA",
+        "url": "https://huggingface.co/Nekochu/Wav2Lip/resolve/main/wav2lip_gan.pth",
         "sha256": None,
     },
     "s3fd": {
         "filename": "s3fd-619a316812.pth",
         "url": "https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth",
-        "sha256": "619a31681264d4e7226d156d0250427f051c600b0f74e8d20fb992eb0c95436e",
+        "sha256": "619a31681264d3f7f7fc7a16a42cbbe8b23f31a256f75a366e5a1bcd59b33543",
     },
 }
 
@@ -42,7 +42,13 @@ def fetch_models(models_dir: Path = DEFAULT_MODELS_DIR, skip_existing: bool = Tr
             paths[key] = out
             continue
         print(f"[fetch_models] Downloading {key} -> {out} ...")
-        urllib.request.urlretrieve(spec["url"], out)
+        req = urllib.request.Request(spec["url"], headers={"User-Agent": "mirrorglass/0.1"})
+        with urllib.request.urlopen(req) as resp, out.open("wb") as f:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
         digest = sha256_file(out)
         if spec["sha256"] and digest != spec["sha256"]:
             out.unlink(missing_ok=True)

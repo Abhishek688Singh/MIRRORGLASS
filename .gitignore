@@ -24,7 +24,32 @@ dist/
 Module.symvers
 modules.order
 
-# Runtime user data (recorded clips & sessions)
+# Videos & media (privacy)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.yuv
+*.y4m
+*.wav
+*.aac
+
+# Logs, traces & runtime outputs (may contain local paths)
+*.log
+*.jsonl
+*.sock
+perfetto_trace.json
+recording_alignment.json
+
+# Downloaded model weights
+models/
+*.pth
+*.pt
+*.onnx
+*.ckpt
+
+# Runtime user data (recorded clips, calibration videos & sessions)
 clips/
 sessions/
-
+calibration/*.mkv

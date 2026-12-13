@@ -1,3 +1,0 @@
-test_shm_cpp 9 0.000206327
-test_compositor_cpp 9 0.000181949
----
