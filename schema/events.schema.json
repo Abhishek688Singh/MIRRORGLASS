@@ -1,0 +1,163 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://mirrorglass.local/schema/events.schema.json",
+  "title": "MIRRORGLASS Event Envelope",
+  "description": "JSON Schema draft-07 (schema_version 1.0) covering all L1-L6 event payloads.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "ts_monotonic_ns",
+    "ts_realtime_ns",
+    "layer",
+    "event_type",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ts_monotonic_ns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ts_realtime_ns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "layer": {
+      "type": "string",
+      "enum": ["L1", "L1b", "L2", "L3", "L4", "L5", "L6", "BENCH"]
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "device_registration",
+        "descriptor_set",
+        "frame_arrival",
+        "buffer_overrun",
+        "audio_device_registration",
+        "audio_descriptor_set",
+        "state_change",
+        "clip_id",
+        "crossfade_start",
+        "crossfade_end",
+        "loop_iteration",
+        "key_event",
+        "fsm_transition",
+        "mic_state",
+        "estop_triggered",
+        "inference_start",
+        "inference_end",
+        "gpu_sample",
+        "latency_budget",
+        "offset_estimate",
+        "checkpoint_hash",
+        "lip_sync_occluded",
+        "audio_delay_adjusted",
+        "output_frame",
+        "source_switch",
+        "frame_drop",
+        "frame_held",
+        "switch_rejected",
+        "session_start",
+        "session_end",
+        "recording_aligned",
+        "baseline_result"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "event_type": { "const": "output_frame" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["frame_idx", "pts_ns", "source", "state"],
+            "properties": {
+              "frame_idx": { "type": "integer", "minimum": 0 },
+              "pts_ns": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string", "enum": ["real", "generated", "crossfade"] },
+              "state": { "type": "string" },
+              "write_seq": { "type": "integer", "minimum": 0 },
+              "alpha": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "fsm_transition" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["from_state", "to_state", "trigger"],
+            "properties": {
+              "from_state": { "type": "string" },
+              "to_state": { "type": "string" },
+              "trigger": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "mic_state" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["vad_active", "os_unmuted", "resolved_speaking"],
+            "properties": {
+              "vad_active": { "type": "boolean" },
+              "os_unmuted": { "type": "boolean" },
+              "resolved_speaking": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "latency_budget" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["total_ms", "budget_ms", "within_budget"],
+            "properties": {
+              "total_ms": { "type": "number", "minimum": 0 },
+              "budget_ms": { "type": "number", "minimum": 0 },
+              "within_budget": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "recording_aligned" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["residual_offset_ms", "sub_frame_ok"],
+            "properties": {
+              "residual_offset_ms": { "type": "number" },
+              "sub_frame_ok": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+

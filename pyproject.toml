@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mirrorglass"
+version = "0.1.0"
+description = "MIRRORGLASS real-time virtual camera and ground-truth dataset pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "jsonschema>=4.21.0,<5.0",
+    "numpy>=1.26.0,<3.0",
+    "av>=12.0.0,<15.0",
+    "scipy>=1.12.0,<2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0,<9.0",
+]
+hardware = [
+    "evdev>=1.7.0",
+    "sounddevice>=0.4.6",
+    "webrtcvad>=2.0.10",
+    "pynput>=1.7.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG CMakeFiles/test_compositor_cpp.dir/tests/test_compositor_cpp.cpp.o -o test_compositor_cpp  -lrt -lpthread /usr/lib/x86_64-linux-gnu/libswscale.so /usr/lib/x86_64-linux-gnu/libavutil.so 

@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * mirrorcam.c - MIRRORGLASS Custom V4L2 Virtual Camera Kernel Module (Layer 1)
+ *
+ * Supports:
+ * - descriptor_set=0 (Variant A "fresh" synthetic descriptors) or
+ *   descriptor_set=1 (Variant B "copied" built-in camera descriptors) per D3.
+ * - Custom module parameters: card_name, driver_name, bus_info, fw_version, serial_str.
+ * - MIRRORCAM_SWITCH_SOURCE ioctl to switch active source tag (0=real, 1=generated).
+ * - V4L2 capture interface (VIDIOC_QUERYCAP, ENUM_FMT, G_FMT, S_FMT, TRY_FMT,
+ *   REQBUFS, QUERYBUF, QBUF, DQBUF, STREAMON, STREAMOFF) via videobuf2-vmalloc.
+ *
+ * Safety: Test in a QEMU/KVM VM or snapshot-backed test machine with unload.sh ready.
+ */
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/version.h>
+#include <linux/errno.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/timer.h>
+#include <linux/jiffies.h>
+#include <linux/videodev2.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-ioctl.h>
+#include <media/v4l2-fh.h>
+#include <media/videobuf2-v4l2.h>
+#include <media/videobuf2-vmalloc.h>
+
+#define MIRRORCAM_MODULE_NAME "mirrorcam"
+#define MIRRORCAM_DEFAULT_WIDTH 1280
+#define MIRRORCAM_DEFAULT_HEIGHT 720
+
+#define MIRRORCAM_IOC_MAGIC 'M'
+#define MIRRORCAM_SWITCH_SOURCE _IOW(MIRRORCAM_IOC_MAGIC, 1, __u32)
+
+static int descriptor_set = 0; /* 0 = Variant A (fresh), 1 = Variant B (copied) */
+module_param(descriptor_set, int, 0444);
+MODULE_PARM_DESC(descriptor_set, "Descriptor variant: 0=fresh (Variant A), 1=copied (Variant B)");
+
+static int video_nr = -1;
+module_param(video_nr, int, 0444);
+MODULE_PARM_DESC(video_nr, "V4L2 video device minor number (-1 for auto)");
+
+static char *card_name = "MirrorCam Virtual Camera";
+module_param(card_name, charp, 0444);
+MODULE_PARM_DESC(card_name, "V4L2 capability.card string");
+
+static char *driver_name = "mirrorcam";
+module_param(driver_name, charp, 0444);
+MODULE_PARM_DESC(driver_name, "V4L2 capability.driver string");
+
+static char *bus_info = "platform:mirrorcam-0";
+module_param(bus_info, charp, 0444);
+MODULE_PARM_DESC(bus_info, "V4L2 capability.bus_info string");
+
+static unsigned int fw_version = KERNEL_VERSION(1, 0, 0);
+module_param(fw_version, uint, 0444);
+MODULE_PARM_DESC(fw_version, "V4L2 capability.version");
+
+static char *serial_str = "MG-0001-FRESH";
+module_param(serial_str, charp, 0444);
+MODULE_PARM_DESC(serial_str, "Device serial metadata");
+
+struct mirrorcam_buf {
+    struct vb2_v4l2_buffer vb;
+    struct list_head list;
+};
+
+struct mirrorcam_dev {
+    struct v4l2_device v4l2_dev;
+    struct video_device vdev;
+    struct vb2_queue vb_queue;
+    struct mutex lock;
+    spinlock_t qlock;
+    struct list_head buf_list;
+    struct timer_list frame_timer;
+    struct v4l2_pix_format fmt;
+    u32 sequence;
+    u32 active_source;
+    bool streaming;
+};
+
+static struct mirrorcam_dev *g_dev;
+
+static void mirrorcam_fill_frame(struct mirrorcam_dev *dev, struct mirrorcam_buf *buf)
+{
+    void *vaddr = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
+    size_t size = dev->fmt.sizeimage;
+    u8 fill_byte = (dev->active_source == 0) ? 0x20 : 0x60;
+
+    if (vaddr && size > 0) {
+        memset(vaddr, fill_byte, size);
+    }
+    buf->vb.vb2_buf.timestamp = ktime_get_ns();
+    buf->vb.sequence = dev->sequence++;
+    buf->vb.field = V4L2_FIELD_NONE;
+}
+
+static void mirrorcam_timer_cb(struct timer_list *t)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+    struct mirrorcam_dev *dev = timer_container_of(dev, t, frame_timer);
+#else
+    struct mirrorcam_dev *dev = from_timer(dev, t, frame_timer);
+#endif
+    struct mirrorcam_buf *buf = NULL;
+    unsigned long flags;
+
+    spin_lock_irqsave(&dev->qlock, flags);
+    if (!list_empty(&dev->buf_list)) {
+        buf = list_first_entry(&dev->buf_list, struct mirrorcam_buf, list);
+        list_del(&buf->list);
+    }
+    spin_unlock_irqrestore(&dev->qlock, flags);
+
+    if (buf) {
+        mirrorcam_fill_frame(dev, buf);
+        vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+    }
+
+    if (dev->streaming) {
+        mod_timer(&dev->frame_timer, jiffies + msecs_to_jiffies(33));
+    }
+}
+
+static int mirrorcam_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
+                                 unsigned int *nplanes, unsigned int sizes[],
+                                 struct device *alloc_devs[])
+{
+    struct mirrorcam_dev *dev = vb2_get_drv_priv(vq);
+    unsigned int size = dev->fmt.sizeimage;
+
+    if (*nplanes)
+        return sizes[0] < size ? -EINVAL : 0;
+
+    *nplanes = 1;
+    sizes[0] = size;
+    if (*nbuffers < 2)
+        *nbuffers = 2;
+    return 0;
+}
+
+static int mirrorcam_buf_prepare(struct vb2_buffer *vb)
+{
+    struct mirrorcam_dev *dev = vb2_get_drv_priv(vb->vb2_queue);
+    if (vb2_plane_size(vb, 0) < dev->fmt.sizeimage)
+        return -EINVAL;
+    vb2_set_plane_payload(vb, 0, dev->fmt.sizeimage);
+    return 0;
+}
+
+static void mirrorcam_buf_queue(struct vb2_buffer *vb)
+{
+    struct mirrorcam_dev *dev = vb2_get_drv_priv(vb->vb2_queue);
+    struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+    struct mirrorcam_buf *buf = container_of(vbuf, struct mirrorcam_buf, vb);
+    unsigned long flags;
+
+    spin_lock_irqsave(&dev->qlock, flags);
+    list_add_tail(&buf->list, &dev->buf_list);
+    spin_unlock_irqrestore(&dev->qlock, flags);
+}
+
+static int mirrorcam_start_streaming(struct vb2_queue *vq, unsigned int count)
+{
+    struct mirrorcam_dev *dev = vb2_get_drv_priv(vq);
+    dev->sequence = 0;
+    dev->streaming = true;
+    mod_timer(&dev->frame_timer, jiffies + msecs_to_jiffies(33));
+    return 0;
+}
+
+static void mirrorcam_stop_streaming(struct vb2_queue *vq)
+{
+    struct mirrorcam_dev *dev = vb2_get_drv_priv(vq);
+    struct mirrorcam_buf *buf, *tmp;
+    unsigned long flags;
+
+    dev->streaming = false;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+    timer_delete_sync(&dev->frame_timer);
+#else
+    del_timer_sync(&dev->frame_timer);
+#endif
+
+    spin_lock_irqsave(&dev->qlock, flags);
+    list_for_each_entry_safe(buf, tmp, &dev->buf_list, list) {
+        list_del(&buf->list);
+        vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+    }
+    spin_unlock_irqrestore(&dev->qlock, flags);
+}
+
+static const struct vb2_ops mirrorcam_vb2_ops = {
+    .queue_setup     = mirrorcam_queue_setup,
+    .buf_prepare     = mirrorcam_buf_prepare,
+    .buf_queue       = mirrorcam_buf_queue,
+    .start_streaming = mirrorcam_start_streaming,
+    .stop_streaming  = mirrorcam_stop_streaming,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0)
+    .wait_prepare    = vb2_ops_wait_prepare,
+    .wait_finish     = vb2_ops_wait_finish,
+#endif
+};
+
+static int mirrorcam_querycap(struct file *file, void *priv, struct v4l2_capability *cap)
+{
+    struct mirrorcam_dev *dev = video_drvdata(file);
+
+    strscpy(cap->driver, driver_name, sizeof(cap->driver));
+    strscpy(cap->card, card_name, sizeof(cap->card));
+    strscpy(cap->bus_info, bus_info, sizeof(cap->bus_info));
+    cap->version = fw_version;
+    cap->capabilities = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
+                        V4L2_CAP_READWRITE | V4L2_CAP_DEVICE_CAPS;
+    cap->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_READWRITE;
+    (void)dev;
+    return 0;
+}
+
+static int mirrorcam_enum_fmt_vid_cap(struct file *file, void *priv, struct v4l2_fmtdesc *f)
+{
+    if (f->index > 0)
+        return -EINVAL;
+    f->pixelformat = V4L2_PIX_FMT_YUYV;
+    strscpy(f->description, "YUYV 4:2:2", sizeof(f->description));
+    return 0;
+}
+
+static int mirrorcam_g_fmt_vid_cap(struct file *file, void *priv, struct v4l2_format *f)
+{
+    struct mirrorcam_dev *dev = video_drvdata(file);
+    f->fmt.pix = dev->fmt;
+    return 0;
+}
+
+static int mirrorcam_try_fmt_vid_cap(struct file *file, void *priv, struct v4l2_format *f)
+{
+    f->fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+    if (f->fmt.pix.width < 160)
+        f->fmt.pix.width = MIRRORCAM_DEFAULT_WIDTH;
+    if (f->fmt.pix.height < 120)
+        f->fmt.pix.height = MIRRORCAM_DEFAULT_HEIGHT;
+    f->fmt.pix.field = V4L2_FIELD_NONE;
+    f->fmt.pix.bytesperline = f->fmt.pix.width * 2;
+    f->fmt.pix.sizeimage = f->fmt.pix.bytesperline * f->fmt.pix.height;
+    f->fmt.pix.colorspace = V4L2_COLORSPACE_REC709;
+    return 0;
+}
+
+static int mirrorcam_s_fmt_vid_cap(struct file *file, void *priv, struct v4l2_format *f)
+{
+    struct mirrorcam_dev *dev = video_drvdata(file);
+    int ret = mirrorcam_try_fmt_vid_cap(file, priv, f);
+    if (ret)
+        return ret;
+    if (vb2_is_busy(&dev->vb_queue))
+        return -EBUSY;
+    dev->fmt = f->fmt.pix;
+    return 0;
+}
+
+static long mirrorcam_default_ioctl(struct file *file, void *fh, bool valid_prio,
+                                    unsigned int cmd, void *arg)
+{
+    struct mirrorcam_dev *dev = video_drvdata(file);
+    if (cmd == MIRRORCAM_SWITCH_SOURCE && arg) {
+        u32 src = *(u32 *)arg;
+        dev->active_source = src;
+        pr_info("mirrorcam: switched active_source=%u\n", src);
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+static const struct v4l2_ioctl_ops mirrorcam_ioctl_ops = {
+    .vidioc_querycap          = mirrorcam_querycap,
+    .vidioc_enum_fmt_vid_cap  = mirrorcam_enum_fmt_vid_cap,
+    .vidioc_g_fmt_vid_cap     = mirrorcam_g_fmt_vid_cap,
+    .vidioc_try_fmt_vid_cap   = mirrorcam_try_fmt_vid_cap,
+    .vidioc_s_fmt_vid_cap     = mirrorcam_s_fmt_vid_cap,
+    .vidioc_reqbufs           = vb2_ioctl_reqbufs,
+    .vidioc_querybuf          = vb2_ioctl_querybuf,
+    .vidioc_qbuf              = vb2_ioctl_qbuf,
+    .vidioc_dqbuf             = vb2_ioctl_dqbuf,
+    .vidioc_streamon          = vb2_ioctl_streamon,
+    .vidioc_streamoff         = vb2_ioctl_streamoff,
+    .vidioc_default           = mirrorcam_default_ioctl,
+};
+
+static const struct v4l2_file_operations mirrorcam_fops = {
+    .owner          = THIS_MODULE,
+    .open           = v4l2_fh_open,
+    .release        = vb2_fop_release,
+    .read           = vb2_fop_read,
+    .poll           = vb2_fop_poll,
+    .unlocked_ioctl = video_ioctl2,
+    .mmap           = vb2_fop_mmap,
+};
+
+static int __init mirrorcam_init(void)
+{
+    int ret;
+    struct vb2_queue *q;
+
+    g_dev = kzalloc(sizeof(*g_dev), GFP_KERNEL);
+    if (!g_dev)
+        return -ENOMEM;
+
+    mutex_init(&g_dev->lock);
+    spin_lock_init(&g_dev->qlock);
+    INIT_LIST_HEAD(&g_dev->buf_list);
+    timer_setup(&g_dev->frame_timer, mirrorcam_timer_cb, 0);
+
+    g_dev->fmt.width = MIRRORCAM_DEFAULT_WIDTH;
+    g_dev->fmt.height = MIRRORCAM_DEFAULT_HEIGHT;
+    g_dev->fmt.pixelformat = V4L2_PIX_FMT_YUYV;
+    g_dev->fmt.field = V4L2_FIELD_NONE;
+    g_dev->fmt.bytesperline = MIRRORCAM_DEFAULT_WIDTH * 2;
+    g_dev->fmt.sizeimage = g_dev->fmt.bytesperline * MIRRORCAM_DEFAULT_HEIGHT;
+    g_dev->fmt.colorspace = V4L2_COLORSPACE_REC709;
+
+    ret = v4l2_device_register(NULL, &g_dev->v4l2_dev);
+    if (ret)
+        goto err_free;
+
+    q = &g_dev->vb_queue;
+    q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    q->io_modes = VB2_MMAP | VB2_USERPTR | VB2_READ;
+    q->drv_priv = g_dev;
+    q->buf_struct_size = sizeof(struct mirrorcam_buf);
+    q->ops = &mirrorcam_vb2_ops;
+    q->mem_ops = &vb2_vmalloc_memops;
+    q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+    q->lock = &g_dev->lock;
+
+    ret = vb2_queue_init(q);
+    if (ret)
+        goto err_v4l2;
+
+    strscpy(g_dev->vdev.name, card_name, sizeof(g_dev->vdev.name));
+    g_dev->vdev.v4l2_dev = &g_dev->v4l2_dev;
+    g_dev->vdev.fops = &mirrorcam_fops;
+    g_dev->vdev.ioctl_ops = &mirrorcam_ioctl_ops;
+    g_dev->vdev.release = video_device_release_empty;
+    g_dev->vdev.lock = &g_dev->lock;
+    g_dev->vdev.queue = q;
+    g_dev->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_READWRITE;
+    video_set_drvdata(&g_dev->vdev, g_dev);
+
+    ret = video_register_device(&g_dev->vdev, VFL_TYPE_VIDEO, video_nr);
+    if (ret)
+        goto err_vb2;
+
+    pr_info("mirrorcam: registered /dev/video%d (descriptor_set=%d card='%s' driver='%s' serial='%s')\n",
+            g_dev->vdev.num, descriptor_set, card_name, driver_name, serial_str);
+    return 0;
+
+err_vb2:
+    vb2_queue_release(q);
+err_v4l2:
+    v4l2_device_unregister(&g_dev->v4l2_dev);
+err_free:
+    kfree(g_dev);
+    g_dev = NULL;
+    return ret;
+}
+
+static void __exit mirrorcam_exit(void)
+{
+    if (!g_dev)
+        return;
+    video_unregister_device(&g_dev->vdev);
+    vb2_queue_release(&g_dev->vb_queue);
+    v4l2_device_unregister(&g_dev->v4l2_dev);
+    kfree(g_dev);
+    g_dev = NULL;
+    pr_info("mirrorcam: unloaded cleanly\n");
+}
+
+module_init(mirrorcam_init);
+module_exit(mirrorcam_exit);
+
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("MIRRORGLASS Research");
+MODULE_DESCRIPTION("MIRRORGLASS V4L2 virtual camera driver with configurable descriptors");
+
